@@ -1,112 +1,70 @@
 #!/bin/bash
+# Arch Linux only. Anything that ships with base / archinstall is left out.
+set -euo pipefail
 
-PM='apt'
-
-echo "Package manager set to: $PM"
-
-sudo $PM update -y
-
-sudo $PM install git -y
-
-read -p "should a new ssh key be generated? " answer
-if [[ "$answer" == 'y' && "$answer" == 'Y' ]]; then
-	ssh-keygen
+if ! command -v pacman >/dev/null; then
+  echo "This script only supports Arch Linux" >&2
+  exit 1
 fi
 
-echo "Add the following to your github ssh keys:"
-cat $HOME/.ssh/id_rsa.pub
-answer='n'
-while [[ "$answer" != 'y' && "$answer" != 'Y' ]]; do
-	echo "Have you added your public ssh key to github?(y/n) "
-	read answer
-done
+PACKAGES=(
+  # Essentials
+  base-devel cmake git tmux ufw kitty
+  # CLI tools
+  fzf ripgrep bat eza fastfetch yazi unzip
+  # Neovim (LazyVim)
+  neovim fd tree-sitter-cli
+  # Languages (MyShellEnv calls go on startup)
+  go
+  # Shell
+  zsh zsh-autosuggestions zsh-syntax-highlighting
+  # Docker
+  docker docker-buildx docker-compose
+  # Fonts
+  ttf-jetbrains-mono-nerd ttf-firacode-nerd noto-fonts-emoji
+  # Wayland
+  wl-clipboard wdisplays xwayland-satellite brightnessctl pavucontrol polkit-gnome
+)
 
-sudo $PM update -y && sudo $PM upgrade -y
+AUR_PACKAGES=(
+  wlogout clipse
+)
 
-# Essential system utilities
-sudo $PM install -y build-essential sudo curl wget htop tmux vim git ufw
-# Networking & diagnostics
-sudo $PM install -y net-tools iputils-ping traceroute dnsutils nmap
-# Disk & filesystem management
-sudo $PM install -y lsblk parted fdisk ntfs-3g rsync
-# Security & access management
-sudo $PM install -y fail2ban gnupg openssh-server
-# Compression & archiving tools
-sudo $PM install -y zip unzip tar gzip bzip2 xz-utils
-# Other useful tools
-sudo $PM install -y fzf ripgrep bat exa neofetch sudo apt zsh
+# --needed skips whatever is already installed and up to date
+sudo pacman -Syu --needed --noconfirm "${PACKAGES[@]}"
 
-sudo $PM install cmake make pkg-config libfreetype6-dev libfontconfig1-dev libxcb-xfixes0-dev libxkbcommon-dev -y
+# yay (AUR helper)
+if ! command -v yay >/dev/null; then
+  build_dir="$(mktemp -d)"
+  git clone https://aur.archlinux.org/yay-bin.git "$build_dir/yay-bin"
+  (cd "$build_dir/yay-bin" && makepkg -si --noconfirm)
+  rm -rf "$build_dir"
+fi
+yay -S --needed --noconfirm "${AUR_PACKAGES[@]}"
 
-mkdir -p $USER/.config/nvim
+mkdir -p "$HOME/.config/nvim"
 
-# Keyboard repeat rate (X11)
-xset r rate 230 30
+# Run docker without sudo (takes effect after logging back in)
+sudo usermod -aG docker "$USER"
 
-sudo apt-get update
-
-# Install required packages for HTTPS repositories
-sudo apt-get install -y ca-certificates curl gnupg lsb-release
-
-# Create directory for Docker GPG key
-sudo mkdir -p /etc/apt/keyrings
-
-# Add Docker’s official GPG key
-curl -fsSL https://download.docker.com/linux/debian/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-
-# Set up Docker repository
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
-
-# Update package index again
-sudo apt-get update
-
-# Install Docker Engine, CLI, and Containerd
-sudo apt-get install -y docker-ce docker-ce-cli containerd.io
-
-# Start Docker service and enable it on boot
-sudo systemctl start docker
-sudo systemctl enable docker
-
-# Add current user to docker group to run Docker without sudo (optional)
-sudo usermod -aG docker $USER
-
-docker --version
-
-sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-sudo chmod +x /usr/local/bin/docker-compose
-
-docker --version
-docker-compose --version
-
-#Font
-
-cp -r jet-brains-mono /usr/share/jet-brains-mono
-sudo fc-cache -fv
-
-# Wezterm
-
-sudo dpkg -i wezterm-nightly.Debian12.deb
-mkdir -p ~/.config
-mv config/wezterm ~/.config/wezterm
-
-# SHELL
-
-# Install zsh and set as default shell
-sudo $PM install -y zsh
-chsh -s /bin/zsh
-
-# install apps waterfox and neovim
-
-mkdir -p apps
-curl --output waterfox.tar https://cdn1.waterfox.net/waterfox/releases/6.5.10/Linux_x86_64/waterfox-6.5.10.tar.bz2
-tar -xvf waterfox.tar -c apps/waterfox
-cp -r apps ~/.local/apps
+# Default shell
+if [[ "$(getent passwd "$USER" | cut -d: -f7)" != */zsh ]]; then
+  chsh -s /bin/zsh
+fi
 
 # MyShellEnv
-cd $HOME
-git clone https://github.com/helauren42/.MyShellEnv
-echo "source $HOME/.MyShellEnv/update.sh" >>$HOME/.bashrc
-echo "source $HOME/.MyShellEnv/update.sh" >>$HOME/.zsshrc
-source ~/bin/zsh
+if [[ ! -d "$HOME/.MyShellEnv" ]]; then
+  git clone https://github.com/helauren42/.MyShellEnv "$HOME/.MyShellEnv"
+fi
+line="source $HOME/.MyShellEnv/update.sh"
+for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+  grep -qxF "$line" "$rc" 2>/dev/null || echo "$line" >>"$rc"
+done
 
-echo "Now install warp-cli, add zsh-autosuggestions and syntax highlighting and powerlevel10k and neovim distro"
+# zsh plugins (syntax highlighting has to be sourced last)
+for plugin in zsh-autosuggestions zsh-syntax-highlighting; do
+  line="source /usr/share/zsh/plugins/$plugin/$plugin.zsh"
+  grep -qxF "$line" "$HOME/.zshrc" || echo "$line" >>"$HOME/.zshrc"
+done
+
+echo "Log out and back in for the docker group and zsh to take effect."
